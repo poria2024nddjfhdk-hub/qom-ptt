@@ -10,12 +10,24 @@ let peers = new Map();
 let held = false;
 let pendingCandidates = new Map();
 
-const rtcConfig = {
+let rtcConfig = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' }
   ]
 };
 
+const rtcConfigReady = (async () => {
+  const response = await fetch(
+    'https://qom-ptt.metered.live/api/v1/turn/credentials?apiKey=کلید_API_خودت'
+  );
+
+  if (!response.ok) {
+    throw new Error('TURN credentials unavailable');
+  }
+
+  const iceServers = await response.json();
+  rtcConfig = { iceServers };
+})();
 function msg(t) {
   $('roommsg').textContent = t;
 }
