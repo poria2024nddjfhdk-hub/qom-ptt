@@ -9,6 +9,7 @@ let localStream = null;
 let peers = new Map();
 let held = false;
 let pendingCandidates = new Map();
+let rtcConfigLoaded = false;
 
 let rtcConfig = {
   iceServers: [
@@ -16,9 +17,12 @@ let rtcConfig = {
   ]
 };
 
-const rtcConfigReady = (async () => {
+// دریافت تنظیمات TURN از Metered
+async function loadRtcConfig() {
+  if (rtcConfigLoaded) return;
+
   const response = await fetch(
-    'https://qom-ptt.metered.live/api/v1/turn/credentials?apiKey=کلید_API_خودت'
+    'https://qom-ptt.metered.live/api/v1/turn/credentials?apiKey=YOUR_QOM_PTT_API_KEY'
   );
 
   if (!response.ok) {
@@ -26,8 +30,15 @@ const rtcConfigReady = (async () => {
   }
 
   const iceServers = await response.json();
+
+  if (!Array.isArray(iceServers) || iceServers.length === 0) {
+    throw new Error('Invalid TURN configuration');
+  }
+
   rtcConfig = { iceServers };
-})();
+  rtcConfigLoaded = true;
+}
+
 function msg(t) {
   $('roommsg').textContent = t;
 }
@@ -77,7 +88,7 @@ function makePeer(id) {
 
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === 'failed') {
-      msg('ارتباط صوتی برقرار نشد؛ احتمالاً به تنظیم TURN نیاز داریم.');
+      msg('ارتباط صوتی برقرار نشد؛ اتصال شبکه را بررسی کنید.');
     }
   };
 
@@ -92,7 +103,9 @@ async function addMic(pc) {
       sender => sender.track === track
     );
 
-    if (!exists) pc.addTrack(track, stream);
+    if (!exists) {
+      pc.addTrack(track, stream);
+    }
   }
 }
 
@@ -190,12 +203,24 @@ socket.on('peer-left', ({ id }) => {
   document.getElementById('audio-' + id)?.remove();
 });
 
-$('join').onclick = () => {
-  socket.emit('join', {
-    name: $('name').value,
-    code: $('code').value,
-    adminCode: $('admin').value
-  });
+$('join').onclick = async () => {
+  $('join').disabled = true;
+  $('loginmsg').textContent = 'در حال آماده‌سازی ارتباط صوتی...';
+
+  try {
+    await loadRtcConfig();
+
+    socket.emit('join', {
+      name: $('name').value,
+      code: $('code').value,
+      adminCode: $('admin').value
+    });
+  } catch (e) {
+    $('loginmsg').textContent =
+      'دریافت تنظیمات صوتی ناموفق بود. اتصال اینترنت و API Key را بررسی کنید.';
+  } finally {
+    $('join').disabled = false;
+  }
 };
 
 socket.on('joined', async ({ id, isAdmin: admin }) => {
