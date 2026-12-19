@@ -1,1 +1,6 @@
-
+<!doctype html>
+<html lang="fa" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QOM PTT | سامانه ارتباط گروهی قم</title><link rel="stylesheet" href="style.css"></head>
+<body><main class="wrap"><header><h1>QOM PTT</h1><p>سامانه ارتباط گروهی قم</p></header>
+<section id="login" class="panel"><h2>ورود به سامانه</h2><label>نام کاربری<input id="name" maxlength="24" placeholder="نام شما"></label><label>کد دعوت<input id="code" value="QOM-PTT-2026"></label><label>کد مدیر (اختیاری)<input id="admin" placeholder="فقط برای مدیر"></label><button id="join">ورود</button><small id="loginmsg"></small></section>
+<section id="room" class="panel hidden"><div class="top"><div><h2>کانال عمومی</h2><span id="status">در حال اتصال...</span></div><button id="leave" class="secondary">خروج</button></div><div class="speaker"><small>گوینده فعلی</small><strong id="speaker">—</strong></div><button id="ptt" class="ptt" disabled>برای صحبت نگه دارید</button><p class="hint">برای صحبت، دکمه را نگه دارید؛ با رها کردن، نوبت آزاد می‌شود.</p><div class="columns"><div><h3>اعضای آنلاین</h3><ul id="users"></ul></div><div><h3>صف انتظار</h3><ol id="queue"></ol></div></div><button id="cut" class="danger hidden">قطع گوینده و اولویت مدیر</button><small id="roommsg"></small></section>
+<footer>نسخه آزمایشی محلی · حداکثر ۱۰ کاربر پیشنهادی</footer></main><script src="/socket.io/socket.io.js"></script><script src="app.js"></script></body></html>
