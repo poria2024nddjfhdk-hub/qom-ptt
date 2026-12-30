@@ -1,18 +1,23 @@
+```javascript
+'use strict';
+
+const $ = id => document.getElementById(id);
+
 const socket = io({
   transports: ['polling', 'websocket'],
   reconnection: true,
-  reconnectionAttempts: 10,
+  reconnectionAttempts: Infinity,
+  reconnectionDelay: 1000,
   timeout: 20000
 });
-const $ = id => document.getElementById(id);
 
 let myId = null;
 let isAdmin = false;
 let joined = false;
+let held = false;
 let localStream = null;
 let peers = new Map();
 let pendingCandidates = new Map();
-let held = false;
 
 const rtcConfig = {
   iceServers: [
@@ -21,7 +26,18 @@ const rtcConfig = {
 };
 
 function msg(text) {
-  $('roommsg').textContent = text;
+  const el = $('roommsg');
+  if (el) el.textContent = text || '';
+}
+
+function loginMsg(text) {
+  const el = $('loginmsg');
+  if (el) el.textContent = text || '';
+}
+
+function setStatus(text) {
+  const el = $('status');
+  if (el) el.textContent = text;
 }
 
 function esc(value) {
@@ -31,16 +47,35 @@ function esc(value) {
     '>': '&gt;',
     '"': '&quot;',
     "'": '&#39;'
-  }[c]));
+  })[c]);
+}
+
+function showRoom() {
+  $('login')?.classList.add('hidden');
+  $('room')?.classList.remove('hidden');
+}
+
+function showLogin() {
+  $('room')?.classList.add('hidden');
+  $('login')?.classList.remove('hidden');
 }
 
 async function getMic() {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('مرورگر اجازه دسترسی به میکروفون را نمی‌دهد.');
+  }
+
   if (!localStream) {
     localStream = await navigator.mediaDevices.getUserMedia({
       audio: true,
       video: false
     });
+
+    localStream.getAudioTracks().forEach(track => {
+      track.enabled = false;
+    });
   }
+
   return localStream;
 }
 
@@ -60,7 +95,7 @@ function makePeer(id) {
     if (event.candidate) {
       socket.emit('rtc-ice', {
         to: id,
-        data: event.candidate
+        candidate: event.candidate
       });
     }
   };
@@ -82,184 +117,224 @@ function makePeer(id) {
     });
   };
 
-  pc.onconnectionstatechange = () => {
-    if (['failed', 'closed'].includes(pc.connectionState)) {
-      pc.close();
-      peers.delete(id);
-    }
-  };
-
   return pc;
 }
 
-async function drainCandidates(id, pc) {
-  const list = pendingCandidates.get(id) || [];
-  pendingCandidates.delete(id);
+async function callPeer(id) {
+  if (!localStream || id === myId) return;
 
-  for (const candidate of list) {
-    try {
-      await pc.addIceCandidate(candidate);
-    } catch (error) {
-      console.warn('ICE candidate error:', error);
-    }
-  }
-}
-
-async function offer(id) {
   const pc = makePeer(id);
-  const description = await pc.createOffer();
 
-  await pc.setLocalDescription(description);
+  if (pc.signalingState !== 'stable') return;
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
 
   socket.emit('rtc-offer', {
     to: id,
-    data: description
+    offer
   });
 }
 
-socket.on('peer-joined', async ({ id }) => {
-  if (!joined) return;
+socket.on('connect', () => {
+  setStatus('اتصال به سرور برقرار شد');
+  loginMsg('');
+});
+
+socket.on('disconnect', () => {
+  setStatus('ارتباط قطع شد؛ تلاش برای اتصال مجدد...');
+});
+
+socket.on('connect_error', error => {
+  setStatus('خطا در اتصال به سرور');
+  loginMsg('ارتباط برقرار نشد. دوباره تلاش کنید.');
+  console.error('Socket connection error:', error);
+});
+
+socket.on('error-message', text => {
+  loginMsg(text);
+  msg(text);
+});
+
+socket.on('joined', async data => {
+  myId = data.id;
+  isAdmin = !!data.isAdmin;
+  joined = true;
+
+  showRoom();
+
+  $('cut')?.classList.toggle('hidden', !isAdmin);
+
+  setStatus('وارد سامانه شدید');
 
   try {
-    await offer(id);
+    await getMic();
+    $('ptt').disabled = false;
+    msg('اتصال برقرار شد. آماده دریافت نوبت هستید.');
   } catch (error) {
-    console.error('Offer error:', error);
+    msg(error.message || 'دسترسی به میکروفون ممکن نیست.');
   }
 });
 
-socket.on('rtc-offer', async ({ from, data }) => {
-  try {
-    const pc = makePeer(from);
+socket.on('state', state => {
+  if (!state) return;
 
-    await pc.setRemoteDescription(data);
-    await drainCandidates(from, pc);
+  if ($('users')) {
+    $('users').innerHTML = (state.users || [])
+      .map(user => `<li>${esc(user.name)}</li>`)
+      .join('');
+  }
+
+  if ($('queue')) {
+    $('queue').innerHTML = (state.queue || [])
+      .map(user => `<li>${esc(user.name)}</li>`)
+      .join('');
+  }
+
+  if ($('speaker')) {
+    $('speaker').textContent =
+      state.speaker?.name || '—';
+  }
+});
+
+socket.on('peer-joined', async peer => {
+  if (!peer || !peer.id) return;
+
+  if (localStream) {
+    try {
+      await callPeer(peer.id);
+    } catch (error) {
+      console.error(error);
+    }
+  }
+});
+
+socket.on('rtc-offer', async data => {
+  try {
+    const pc = makePeer(data.from);
+
+    await pc.setRemoteDescription(data.offer);
 
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
 
     socket.emit('rtc-answer', {
-      to: from,
-      data: answer
+      to: data.from,
+      answer
     });
+
+    const candidates = pendingCandidates.get(data.from) || [];
+
+    for (const candidate of candidates) {
+      await pc.addIceCandidate(candidate);
+    }
+
+    pendingCandidates.delete(data.from);
   } catch (error) {
-    console.error('Offer handling error:', error);
+    console.error('Offer error:', error);
   }
 });
 
-socket.on('rtc-answer', async ({ from, data }) => {
-  const pc = peers.get(from);
-  if (!pc) return;
-
+socket.on('rtc-answer', async data => {
   try {
-    await pc.setRemoteDescription(data);
-    await drainCandidates(from, pc);
+    const pc = peers.get(data.from);
+    if (!pc) return;
+
+    await pc.setRemoteDescription(data.answer);
   } catch (error) {
     console.error('Answer error:', error);
   }
 });
 
-socket.on('rtc-ice', async ({ from, data }) => {
-  const pc = makePeer(from);
+socket.on('rtc-ice', async data => {
+  try {
+    const pc = peers.get(data.from);
 
-  if (pc.remoteDescription) {
-    try {
-      await pc.addIceCandidate(data);
-    } catch (error) {
-      console.warn('ICE error:', error);
+    if (pc && pc.remoteDescription) {
+      await pc.addIceCandidate(data.candidate);
+    } else {
+      const list = pendingCandidates.get(data.from) || [];
+      list.push(data.candidate);
+      pendingCandidates.set(data.from, list);
     }
-  } else {
-    const list = pendingCandidates.get(from) || [];
-    list.push(data);
-    pendingCandidates.set(from, list);
+  } catch (error) {
+    console.error('ICE error:', error);
   }
 });
 
-socket.on('peer-left', ({ id }) => {
-  peers.get(id)?.close();
-  peers.delete(id);
-  pendingCandidates.delete(id);
+socket.on('floor-granted', async () => {
+  if (!held || !localStream) return;
 
-  document.getElementById('audio-' + id)?.remove();
+  localStream.getAudioTracks().forEach(track => {
+    track.enabled = true;
+  });
+
+  $('ptt').textContent = 'در حال صحبت...';
+  msg('نوبت صحبت شماست.');
 });
 
-$('join').onclick = () => {
-  $('loginmsg').textContent = '';
+socket.on('floor-released', () => {
+  if (localStream) {
+    localStream.getAudioTracks().forEach(track => {
+      track.enabled = false;
+    });
+  }
+
+  held = false;
+  $('ptt').classList.remove('active');
+  $('ptt').textContent = 'برای صحبت نگه دارید';
+});
+
+function joinRoom() {
+  if (joined) return;
+
+  const name = $('name').value.trim();
+  const code = $('code').value.trim();
+  const adminCode = $('admin').value.trim();
+
+  if (!name) {
+    loginMsg('لطفاً نام کاربری را وارد کنید.');
+    return;
+  }
+
+  if (!code) {
+    loginMsg('لطفاً کد دعوت را وارد کنید.');
+    return;
+  }
+
+  if (!socket.connected) {
+    loginMsg('در حال اتصال به سرور هستیم؛ چند لحظه صبر کنید.');
+    socket.connect();
+    return;
+  }
+
+  loginMsg('در حال ورود...');
 
   socket.emit('join', {
-    name: $('name').value,
-    code: $('code').value,
-    adminCode: $('admin').value
+    name,
+    code,
+    adminCode
   });
-};
+}
 
-socket.on('joined', async ({ id, isAdmin: admin }) => {
-  myId = id;
-  isAdmin = admin;
-  joined = true;
-
-  $('login').classList.add('hidden');
-  $('room').classList.remove('hidden');
-
-  $('cut').classList.toggle('hidden', !isAdmin);
-  $('status').textContent = 'متصل';
-
-  try {
-    await getMic();
-
-    localStream.getAudioTracks().forEach(track => {
-      track.enabled = false;
-    });
-
-    $('ptt').disabled = false;
-    msg('آماده ارتباط هستید.');
-  } catch (error) {
-    msg('دسترسی میکروفون داده نشد. اجازه میکروفون را فعال کنید.');
-  }
+$('join').addEventListener('click', event => {
+  event.preventDefault();
+  joinRoom();
 });
 
-socket.on('error-message', text => {
-  $('loginmsg').textContent = text;
+$('code').addEventListener('keydown', event => {
+  if (event.key === 'Enter') joinRoom();
 });
 
-socket.on('state', state => {
-  $('speaker').textContent = state.speaker || '—';
-
-  $('users').innerHTML = state.users.map(user =>
-    `<li>${esc(user.name)}
-      ${user.isAdmin ? '(مدیر)' : ''}
-      ${user.speaking ? ' 🔊 در حال صحبت' : ''}
-      ${user.waiting ? ' ⏳' : ''}
-    </li>`
-  ).join('');
-
-  $('queue').innerHTML = state.queue
-    .map(name => `<li>${esc(name)}</li>`)
-    .join('');
-});
-
-socket.on('floor-granted', ({ id }) => {
-  if (id === myId && held && localStream) {
-    localStream.getAudioTracks().forEach(track => {
-      track.enabled = true;
-    });
-
-    $('ptt').textContent = 'در حال صحبت...';
-    msg('نوبت صحبت شماست.');
-  }
-});
-
-socket.on('floor-released', ({ id }) => {
-  if (id === myId && localStream) {
-    localStream.getAudioTracks().forEach(track => {
-      track.enabled = false;
-    });
-  }
+$('name').addEventListener('keydown', event => {
+  if (event.key === 'Enter') joinRoom();
 });
 
 function start() {
   if (!joined || held) return;
 
   held = true;
+
   $('ptt').classList.add('active');
   $('ptt').textContent = 'درخواست نوبت...';
 
@@ -270,6 +345,7 @@ function stop() {
   if (!held) return;
 
   held = false;
+
   $('ptt').classList.remove('active');
   $('ptt').textContent = 'برای صحبت نگه دارید';
 
@@ -287,19 +363,33 @@ $('ptt').addEventListener('pointerdown', event => {
   start();
 });
 
-['pointerup', 'pointercancel', 'pointerleave'].forEach(eventName => {
-  $('ptt').addEventListener(eventName, stop);
+['pointerup', 'pointercancel', 'pointerleave'].forEach(name => {
+  $('ptt').addEventListener(name, stop);
 });
 
-$('cut').onclick = () => {
-  socket.emit('admin-cut');
-};
+$('cut').addEventListener('click', () => {
+  if (isAdmin) socket.emit('admin-cut');
+});
 
-$('leave').onclick = () => {
+$('leave').addEventListener('click', () => {
+  held = false;
+  joined = false;
+
   if (localStream) {
     localStream.getTracks().forEach(track => track.stop());
+    localStream = null;
   }
+
+  peers.forEach(pc => pc.close());
+  peers.clear();
 
   socket.disconnect();
   location.reload();
-};
+});
+
+window.addEventListener('beforeunload', () => {
+  if (localStream) {
+    localStream.getTracks().forEach(track => track.stop());
+  }
+});
+```
