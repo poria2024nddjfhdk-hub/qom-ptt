@@ -16,8 +16,8 @@ let isAdmin = false;
 let joined = false;
 let held = false;
 let localStream = null;
-let peers = new Map();
-let pendingCandidates = new Map();
+const peers = new Map();
+const pendingCandidates = new Map();
 
 const rtcConfig = {
   iceServers: [
@@ -26,18 +26,15 @@ const rtcConfig = {
 };
 
 function msg(text) {
-  const el = $('roommsg');
-  if (el) el.textContent = text || '';
+  if ($('roommsg')) $('roommsg').textContent = text || '';
 }
 
 function loginMsg(text) {
-  const el = $('loginmsg');
-  if (el) el.textContent = text || '';
+  if ($('loginmsg')) $('loginmsg').textContent = text || '';
 }
 
 function setStatus(text) {
-  const el = $('status');
-  if (el) el.textContent = text;
+  if ($('status')) $('status').textContent = text;
 }
 
 function esc(value) {
@@ -55,11 +52,6 @@ function showRoom() {
   $('room')?.classList.remove('hidden');
 }
 
-function showLogin() {
-  $('room')?.classList.add('hidden');
-  $('login')?.classList.remove('hidden');
-}
-
 async function getMic() {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error('مرورگر اجازه دسترسی به میکروفون را نمی‌دهد.');
@@ -70,7 +62,6 @@ async function getMic() {
       audio: true,
       video: false
     });
-
     localStream.getAudioTracks().forEach(track => {
       track.enabled = false;
     });
@@ -95,7 +86,7 @@ function makePeer(id) {
     if (event.candidate) {
       socket.emit('rtc-ice', {
         to: id,
-        candidate: event.candidate
+        data: event.candidate
       });
     }
   };
@@ -124,7 +115,6 @@ async function callPeer(id) {
   if (!localStream || id === myId) return;
 
   const pc = makePeer(id);
-
   if (pc.signalingState !== 'stable') return;
 
   const offer = await pc.createOffer();
@@ -132,7 +122,7 @@ async function callPeer(id) {
 
   socket.emit('rtc-offer', {
     to: id,
-    offer
+    data: offer
   });
 }
 
@@ -147,8 +137,8 @@ socket.on('disconnect', () => {
 
 socket.on('connect_error', error => {
   setStatus('خطا در اتصال به سرور');
-  loginMsg('ارتباط برقرار نشد. دوباره تلاش کنید.');
-  console.error('Socket connection error:', error);
+  loginMsg('اتصال برقرار نشد. دوباره تلاش کنید.');
+  console.error(error);
 });
 
 socket.on('error-message', text => {
@@ -162,15 +152,13 @@ socket.on('joined', async data => {
   joined = true;
 
   showRoom();
-
   $('cut')?.classList.toggle('hidden', !isAdmin);
-
   setStatus('وارد سامانه شدید');
 
   try {
     await getMic();
     $('ptt').disabled = false;
-    msg('اتصال برقرار شد. آماده دریافت نوبت هستید.');
+    msg('میکروفون آماده است. برای صحبت دکمه را نگه دارید.');
   } catch (error) {
     msg(error.message || 'دسترسی به میکروفون ممکن نیست.');
   }
@@ -187,209 +175,80 @@ socket.on('state', state => {
 
   if ($('queue')) {
     $('queue').innerHTML = (state.queue || [])
-      .map(user => `<li>${esc(user.name)}</li>`)
+      .map(name => `<li>${esc(name)}</li>`)
       .join('');
   }
 
   if ($('speaker')) {
-    $('speaker').textContent =
-      state.speaker?.name || '—';
+    $('speaker').textContent = state.speaker || '—';
   }
 });
 
 socket.on('peer-joined', async peer => {
-  if (!peer || !peer.id) return;
+  if (!peer?.id || !localStream) return;
 
-  if (localStream) {
-    try {
-      await callPeer(peer.id);
-    } catch (error) {
-      console.error(error);
-    }
+  try {
+    await callPeer(peer.id);
+  } catch (error) {
+    console.error('Call peer error:', error);
   }
 });
 
-socket.on('rtc-offer', async data => {
-  try {
-    const pc = makePeer(data.from);
+socket.on('peer-left', peer => {
+  if (!peer?.id) return;
 
-    await pc.setRemoteDescription(data.offer);
+  peers.get(peer.id)?.close();
+  peers.delete(peer.id);
+
+  document.getElementById('audio-' + peer.id)?.remove();
+  pendingCandidates.delete(peer.id);
+});
+
+socket.on('rtc-offer', async message => {
+  try {
+    const pc = makePeer(message.from);
+    await pc.setRemoteDescription(message.data);
 
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
 
     socket.emit('rtc-answer', {
-      to: data.from,
-      answer
+      to: message.from,
+      data: answer
     });
 
-    const candidates = pendingCandidates.get(data.from) || [];
-
+    const candidates = pendingCandidates.get(message.from) || [];
     for (const candidate of candidates) {
       await pc.addIceCandidate(candidate);
     }
-
-    pendingCandidates.delete(data.from);
+    pendingCandidates.delete(message.from);
   } catch (error) {
     console.error('Offer error:', error);
   }
 });
 
-socket.on('rtc-answer', async data => {
+socket.on('rtc-answer', async message => {
   try {
-    const pc = peers.get(data.from);
+    const pc = peers.get(message.from);
     if (!pc) return;
 
-    await pc.setRemoteDescription(data.answer);
+    await pc.setRemoteDescription(message.data);
+
+    const candidates = pendingCandidates.get(message.from) || [];
+    for (const candidate of candidates) {
+      await pc.addIceCandidate(candidate);
+    }
+    pendingCandidates.delete(message.from);
   } catch (error) {
     console.error('Answer error:', error);
   }
 });
 
-socket.on('rtc-ice', async data => {
+socket.on('rtc-ice', async message => {
   try {
-    const pc = peers.get(data.from);
+    const pc = peers.get(message.from);
 
-    if (pc && pc.remoteDescription) {
-      await pc.addIceCandidate(data.candidate);
+    if (pc?.remoteDescription) {
+      await pc.addIceCandidate(message.data);
     } else {
-      const list = pendingCandidates.get(data.from) || [];
-      list.push(data.candidate);
-      pendingCandidates.set(data.from, list);
-    }
-  } catch (error) {
-    console.error('ICE error:', error);
-  }
-});
-
-socket.on('floor-granted', async () => {
-  if (!held || !localStream) return;
-
-  localStream.getAudioTracks().forEach(track => {
-    track.enabled = true;
-  });
-
-  $('ptt').textContent = 'در حال صحبت...';
-  msg('نوبت صحبت شماست.');
-});
-
-socket.on('floor-released', () => {
-  if (localStream) {
-    localStream.getAudioTracks().forEach(track => {
-      track.enabled = false;
-    });
-  }
-
-  held = false;
-  $('ptt').classList.remove('active');
-  $('ptt').textContent = 'برای صحبت نگه دارید';
-});
-
-function joinRoom() {
-  if (joined) return;
-
-  const name = $('name').value.trim();
-  const code = $('code').value.trim();
-  const adminCode = $('admin').value.trim();
-
-  if (!name) {
-    loginMsg('لطفاً نام کاربری را وارد کنید.');
-    return;
-  }
-
-  if (!code) {
-    loginMsg('لطفاً کد دعوت را وارد کنید.');
-    return;
-  }
-
-  if (!socket.connected) {
-    loginMsg('در حال اتصال به سرور هستیم؛ چند لحظه صبر کنید.');
-    socket.connect();
-    return;
-  }
-
-  loginMsg('در حال ورود...');
-
-  socket.emit('join', {
-    name,
-    code,
-    adminCode
-  });
-}
-
-$('join').addEventListener('click', event => {
-  event.preventDefault();
-  joinRoom();
-});
-
-$('code').addEventListener('keydown', event => {
-  if (event.key === 'Enter') joinRoom();
-});
-
-$('name').addEventListener('keydown', event => {
-  if (event.key === 'Enter') joinRoom();
-});
-
-function start() {
-  if (!joined || held) return;
-
-  held = true;
-
-  $('ptt').classList.add('active');
-  $('ptt').textContent = 'درخواست نوبت...';
-
-  socket.emit('request-floor');
-}
-
-function stop() {
-  if (!held) return;
-
-  held = false;
-
-  $('ptt').classList.remove('active');
-  $('ptt').textContent = 'برای صحبت نگه دارید';
-
-  if (localStream) {
-    localStream.getAudioTracks().forEach(track => {
-      track.enabled = false;
-    });
-  }
-
-  socket.emit('release-floor');
-}
-
-$('ptt').addEventListener('pointerdown', event => {
-  event.preventDefault();
-  start();
-});
-
-['pointerup', 'pointercancel', 'pointerleave'].forEach(name => {
-  $('ptt').addEventListener(name, stop);
-});
-
-$('cut').addEventListener('click', () => {
-  if (isAdmin) socket.emit('admin-cut');
-});
-
-$('leave').addEventListener('click', () => {
-  held = false;
-  joined = false;
-
-  if (localStream) {
-    localStream.getTracks().forEach(track => track.stop());
-    localStream = null;
-  }
-
-  peers.forEach(pc => pc.close());
-  peers.clear();
-
-  socket.disconnect();
-  location.reload();
-});
-
-window.addEventListener('beforeunload', () => {
-  if (localStream) {
-    localStream.getTracks().forEach(track => track.stop());
-  }
-});
-```
+      const list = pendingCandidates.get(message
